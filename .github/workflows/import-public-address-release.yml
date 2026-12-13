@@ -6,6 +6,10 @@ on:
         description: Public GitHub repository containing the original address release
         required: true
         type: string
+      target_release_id:
+        description: ID of the address release draft in this repository
+        required: true
+        type: string
 permissions:
   contents: write
 concurrency:
@@ -23,5 +27,6 @@ jobs:
       - name: Verify and publish address data
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_RELEASE_ID: ${{ inputs.target_release_id }}
           LEGACY_PUBLIC_REPO: ${{ inputs.source }}
         run: python3 scripts/import-public-address-release.py --copy --publish

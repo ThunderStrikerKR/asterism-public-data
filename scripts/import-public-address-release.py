@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import urllib.parse
 import urllib.request
 
 SOURCE = os.environ["LEGACY_PUBLIC_REPO"]
@@ -23,15 +24,37 @@ def gh(*args, capture=False):
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
-def release(repo, allow_missing=False):
-    pages = json.loads(gh("api", "--paginate", "--slurp",
-                          f"repos/{repo}/releases?per_page=100", capture=True))
-    matching = [item for page in pages for item in page if item["tag_name"] == TAG]
-    if not matching and allow_missing:
-        return None
-    if len(matching) != 1:
-        raise ValueError(f"Expected one {TAG} release in {repo}")
-    return json.loads(gh("api", f'repos/{repo}/releases/{matching[0]["id"]}', capture=True))
+TARGET_ID = int(os.environ["TARGET_RELEASE_ID"])
+
+
+def release():
+    result = json.loads(gh("api", f"repos/{TARGET}/releases/{TARGET_ID}", capture=True))
+    if result["tag_name"] != TAG:
+        raise ValueError("Target release has an unexpected tag")
+    return result
+
+
+def upload(path):
+    query = urllib.parse.urlencode({"name": path.name})
+    url = f"https://uploads.github.com/repos/{TARGET}/releases/{TARGET_ID}/assets?{query}"
+    with path.open("rb") as stream:
+        request = urllib.request.Request(url, data=stream, method="POST", headers={
+            "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(path.stat().st_size),
+            "Accept": "application/vnd.github+json",
+        })
+        with urllib.request.urlopen(request, timeout=90) as response:
+            if json.load(response)["name"] != path.name:
+                raise ValueError("Target upload reported an unexpected asset")
+
+
+def download_target(folder, meta):
+    for item in meta["assets"]:
+        with (folder / item["name"]).open("wb") as stream:
+            subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream",
+                            f'repos/{TARGET}/releases/assets/{item["id"]}'],
+                           check=True, stdout=stream)
 
 
 def public_release():
@@ -136,31 +159,28 @@ def main():
         if not args.copy:
             return
 
-        target = release(TARGET, allow_missing=True)
-        if target is None:
-            gh("release", "create", TAG, "--repo", TARGET, "--target", "main",
-               "--draft", "--title", source["name"],
-               "--notes", "Official Korean road-address data. See source-receipt.json for provenance.")
-            target = release(TARGET)
+        target = release()
         current = assets(target)
         if any(expected.get(k) != v for k, v in current.items()):
             raise ValueError("Target contains unexpected or different assets; no files overwritten")
         if current != expected and not target["draft"]:
             raise ValueError("Refusing to modify an incomplete published target")
         names = sorted(expected.keys() - current.keys(), key=lambda n: (n == "manifest.json", n))
-        if names:
-            gh("release", "upload", TAG, "--repo", TARGET, *(str(old / n) for n in names))
-        if assets(release(TARGET)) != expected:
+        for name in names:
+            upload(old / name)
+        destination = release()
+        if assets(destination) != expected:
             raise ValueError("Target release metadata differs after copying")
         new = Path(tmp) / "target"
         new.mkdir()
-        gh("release", "download", TAG, "--repo", TARGET, "--pattern", "*", "--dir", str(new))
+        download_target(new, destination)
         bytes_check(new, expected)
         verify_chain(new, expected)
         print("All destination assets downloaded again and matched.")
         if args.publish:
             if target["draft"]:
-                gh("release", "edit", TAG, "--repo", TARGET, "--draft=false", "--latest=false")
+                gh("api", "--method", "PATCH", f"repos/{TARGET}/releases/{TARGET_ID}",
+                   "-F", "draft=false", "-f", "make_latest=false", "--silent")
             url = f"https://github.com/{TARGET}/releases/download/{TAG}/manifest.json"
             with urllib.request.urlopen(url, timeout=30) as response:
                 payload = response.read(expected["manifest.json"][0] + 1)

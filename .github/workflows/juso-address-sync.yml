@@ -1,0 +1,34 @@
+name: Official Korean address data
+on:
+  schedule:
+    - cron: '17 15 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: juso-address-publish
+  cancel-in-progress: false
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main' && vars.PUBLIC_DATA_REFRESH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+      - name: Collect public full and daily ZIPs and publish manifest last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINKAGE_MODE: ${{ vars.JUSO_LINKAGE_MODE }}
+          JUSO_UPDATE_APP_KEY: ${{ vars.JUSO_LINKAGE_MODE == 'staging' && secrets.JUSO_UPDATE_APP_KEY || '' }}
+        run: |
+          case "$LINKAGE_MODE" in
+            staging)
+              python3 scripts/collect-juso-public.py --out "${RUNNER_TEMP}/juso-release" --linkage-stage
+              exit $?
+              ;;
+            ""|public) ;;
+            *) echo "Unsupported linkage mode" >&2; exit 1 ;;
+          esac
+          python3 scripts/collect-juso-public.py --out "${RUNNER_TEMP}/juso-release" --publish --refresh

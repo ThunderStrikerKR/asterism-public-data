@@ -1,0 +1,36 @@
+name: Official Korean holiday data
+on:
+  schedule:
+    - cron: '17 15 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/kasi-holidays.yml
+      - scripts/refresh-kasi-holidays.py
+permissions:
+  contents: write
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main' && vars.PUBLIC_DATA_REFRESH_ENABLED == 'true'
+    concurrency:
+      group: kasi-holiday-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+      - name: Fetch official holiday data
+        env:
+          KASI_SERVICE_KEY: ${{ secrets.KASI_SERVICE_KEY }}
+        run: python3 scripts/refresh-kasi-holidays.py
+      - name: Publish changed public data only
+        run: |
+          git add data/holidays.json
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "data: refresh official Korean holidays"
+          git push origin HEAD:main
